@@ -1,11 +1,11 @@
 from datetime import date
 from decimal import ROUND_HALF_UP
 
-from flask import Blueprint, jsonify
+from flask import Blueprint, jsonify, request
 
 from ..helpers import get_owned, json_body, uid
 from ..models import Account, Asset, AssetTransaction, AssetType, AssetValuation, Category, Transaction, db
-from ..services import asset_service
+from ..services import asset_service, fx_service, market_service
 from ..services.asset_math import Trade, compute_position, holdings_never_negative
 from ..services.balance_service import account_balances
 from ..utils import CENT, ZERO, ApiError, money, parse_date, quantity
@@ -24,13 +24,35 @@ def _asset_fields(data, current=None):
         asset_type = None
     if asset_type is None:
         raise ApiError("Choose a valid asset type")
+    base = fx_service.base_currency(uid())
+    currency = fx_service.clean_code(data.get("currency", getattr(current, "currency_code", None) or base))
+    if current is not None and currency != (current.currency_code or base).upper():
+        if AssetTransaction.query.filter_by(asset_id=current.id).count():
+            raise ApiError("The currency of an asset cannot be changed after it has trades.")
     return {
         "name": name,
+        "currency_code": currency,
         "asset_type_id": asset_type.id,
         "symbol": (data.get("symbol", getattr(current, "symbol", None)) or "").strip()[:20] or None,
         "unit": (data.get("unit", getattr(current, "unit", None)) or "unit").strip()[:20],
         "note": (data.get("note", getattr(current, "note", None)) or "").strip()[:255] or None,
     }
+
+
+def _same_currency(asset, account):
+    """An asset is bought, sold and pays dividends in ONE currency: use an account in that currency."""
+    a_cur, acc_cur = (asset.currency_code or "IDR").upper(), (account.currency_code or "IDR").upper()
+    if a_cur != acc_cur:
+        raise ApiError(f"{asset.name} is in {a_cur}. Use an account in {a_cur} ('{account.name}' is in {acc_cur}). "
+                       f"To fund it, first transfer money between your accounts on the Transactions page.")
+
+
+def _base_value(account, amount, trx_date, rate=None):
+    """Value in the base currency for a foreign account (None for a base-currency account)."""
+    cur = (account.currency_code or "IDR").upper()
+    if cur == fx_service.base_currency(uid()):
+        return None
+    return fx_service.to_base(uid(), amount, cur, trx_date, rate)
 
 
 def _trades_of(asset_id):
@@ -46,8 +68,11 @@ def types():
 @bp.get("/")
 def list_assets():
     rows = asset_service.positions(uid())
-    visible = [r for r in rows if r["is_active"] or r["quantity"] > 0]
-    return jsonify({"items": visible, "totals": asset_service.totals(rows)})
+    show_hidden = request.args.get("include_hidden") == "1"
+    visible = [r for r in rows if show_hidden or r["is_active"] or r["quantity"] > 0]
+    hidden_count = sum(1 for r in rows if not r["is_active"] and r["quantity"] <= 0)
+    return jsonify({"items": visible, "totals": asset_service.totals(rows), "hidden_count": hidden_count,
+                    "base_currency": fx_service.base_currency(uid())})
 
 
 @bp.post("/")
@@ -79,6 +104,15 @@ def delete_asset(asset_id):
     return "", 204
 
 
+@bp.post("/<int:asset_id>/restore")
+def restore_asset(asset_id):
+    """Unhide an asset."""
+    asset = get_owned(Asset, asset_id, "Asset")
+    asset.is_active = True
+    db.session.commit()
+    return jsonify({"id": asset.id, "is_active": True})
+
+
 @bp.get("/<int:asset_id>")
 def asset_detail(asset_id):
     asset = get_owned(Asset, asset_id, "Asset")
@@ -102,6 +136,7 @@ def _trade(asset_id, kind):
     asset = get_owned(Asset, asset_id, "Asset")
     data = json_body()
     account = get_owned(Account, data.get("account_id"), "Account")
+    _same_currency(asset, account)
     qty = quantity(data.get("quantity"))
     price = money(data.get("price_per_unit"), "price")
     fee = money(data.get("fee") or 0, "fee", allow_zero=True)
@@ -111,7 +146,7 @@ def _trade(asset_id, kind):
     if kind == "buy":
         amount = gross + fee
         balance = account_balances(uid()).get(account.id, ZERO)
-        if balance < amount:
+        if balance < amount and account.type != "loan":  # a debt account is allowed to go negative (buy on credit)
             raise ApiError(f"Not enough balance in '{account.name}' (balance {balance:,.2f}, needed {amount:,.2f})")
     else:
         held = compute_position(_trades_of(asset.id), as_of=trx_date)["quantity"]
@@ -130,7 +165,7 @@ def _trade(asset_id, kind):
     verb = "Buy" if kind == "buy" else "Sell"
     db.session.add(Transaction(
         user_id=uid(), account_id=account.id, type="asset_buy" if kind == "buy" else "asset_sell",
-        amount=amount, trx_date=trx_date, asset_trx_id=atx.id,
+        amount=amount, amount_base=_base_value(account, amount, trx_date, data.get("rate")), trx_date=trx_date, asset_trx_id=atx.id,
         note=f"{verb} {asset.name} {qty.normalize():f} {asset.unit} @ {price:,.2f}"[:255],
     ))
     db.session.commit()
@@ -153,6 +188,7 @@ def dividend(asset_id):
     asset = get_owned(Asset, asset_id, "Asset")
     data = json_body()
     account = get_owned(Account, data.get("account_id"), "Account")
+    _same_currency(asset, account)
     amount = money(data.get("amount"))
     trx_date = parse_date(data.get("trx_date") or date.today(), "date")
 
@@ -172,6 +208,7 @@ def dividend(asset_id):
     db.session.flush()
     db.session.add(Transaction(
         user_id=uid(), account_id=account.id, type="income", category_id=cat.id, amount=amount,
+        amount_base=_base_value(account, amount, trx_date, data.get("rate")),
         trx_date=trx_date, asset_trx_id=atx.id, note=f"Dividend {asset.name}"[:255],
     ))
     db.session.commit()
@@ -192,6 +229,12 @@ def add_valuation(asset_id):
         row.price_per_unit = price
     db.session.commit()
     return jsonify({"ok": True}), 201
+
+
+@bp.post("/auto-prices")
+def auto_prices():
+    """Fetch today's prices for the assets that have a symbol (needs internet on the computer running the backend)."""
+    return jsonify(market_service.update_prices(uid()))
 
 
 @bp.delete("/valuations/<int:val_id>")

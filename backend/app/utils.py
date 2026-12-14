@@ -1,7 +1,7 @@
 """Small pure helpers: no Flask and no database in here, so they are easy to test."""
 import calendar
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 CENT = Decimal("0.01")
@@ -12,10 +12,11 @@ ZERO = Decimal("0")
 class ApiError(Exception):
     """Raise this anywhere in a route/service. The app turns it into {"error": ...} + status."""
 
-    def __init__(self, message, status=400):
+    def __init__(self, message, status=400, code=None):
         super().__init__(message)
         self.message = message
         self.status = status
+        self.code = code  # optional machine-readable reason, e.g. "over_limit"
 
 
 # ---------------------------------------------------------------- numbers
@@ -123,6 +124,35 @@ def year_month_from(args, today=None):
     if not 1 <= month <= 12 or not 1900 <= year <= 2200:
         raise ApiError("year or month is out of range")
     return year, month
+
+
+def date_range_from(args, today=None):
+    """Read ?start=&end= (inclusive, YYYY-MM-DD). Returns (first, next_day_after_end) or None if neither is given.
+    Only one of them given -> the other defaults to the start of that month / today."""
+    today = today or date.today()
+    s_raw, e_raw = (args.get("start") or "").strip(), (args.get("end") or "").strip()
+    if not s_raw and not e_raw:
+        return None
+    start = parse_date(s_raw, "start") if s_raw else date(parse_date(e_raw, "end").year, parse_date(e_raw, "end").month, 1)
+    end = parse_date(e_raw, "end") if e_raw else today
+    if end < start:
+        raise ApiError("The end date is before the start date")
+    if (end - start).days > 366 * 10:
+        raise ApiError("The date range is too long (max 10 years)")
+    return start, end + timedelta(days=1)
+
+
+def is_whole_month(first, nxt):
+    return first.day == 1 and nxt.day == 1 and add_months(first.year, first.month, 1) == (nxt.year, nxt.month)
+
+
+def previous_span(first, nxt):
+    """The period just before (first, nxt): the previous calendar month for a whole month, else the same length."""
+    if is_whole_month(first, nxt):
+        py, pm = add_months(first.year, first.month, -1)
+        return month_bounds(py, pm)
+    length = nxt - first
+    return first - length, first
 
 
 # ------------------------------------------------- recurring (fixed) schedule math

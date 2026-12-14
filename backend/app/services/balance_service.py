@@ -24,7 +24,9 @@ def account_balances(user_id, as_of=None):
         total = D(total)
         balances[account_id] = balances.get(account_id, Decimal(0)) + (total if ttype in INFLOW_TYPES else -total)
 
-    incoming = db.session.query(Transaction.to_account_id, func.sum(Transaction.amount)).filter(
+    incoming = db.session.query(
+        Transaction.to_account_id, func.sum(func.coalesce(Transaction.to_amount, Transaction.amount))  # cross-currency: the amount that arrived
+    ).filter(
         Transaction.user_id == user_id,
         Transaction.is_deleted == False,  # noqa: E712
         Transaction.type == "transfer",

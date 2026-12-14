@@ -49,7 +49,7 @@ def spent_by_main(user_id, year, month):
     first, nxt = month_bounds(year, month)
     cats = {c.id: c for c in Category.query.filter_by(user_id=user_id).all()}
     rows = (
-        db.session.query(Transaction.category_id, func.sum(Transaction.amount))
+        db.session.query(Transaction.category_id, func.sum(func.coalesce(Transaction.amount_base, Transaction.amount)))
         .filter(
             Transaction.user_id == user_id,
             Transaction.type == "expense",

@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import CategorySelect from "../components/CategorySelect.jsx";
-import { Badge, Button, Card, EmptyState, ErrorBox, Field, Modal, PageHeader, Spinner, inputCls, useToast } from "../components/ui.jsx";
+import { Badge, Button, Card, EmptyState, ErrorBox, Field, Modal, MultiSelect, PageHeader, Spinner, inputCls, useToast } from "../components/ui.jsx";
 import { api, errMsg } from "../lib/api";
-import { fmtDate, idr, monthRange, todayISO } from "../lib/format";
+import { accountLabel, fmtDate, idr, money, monthRange, todayISO } from "../lib/format";
 import { useFetch } from "../lib/hooks";
 
 const TYPES = [
@@ -12,13 +12,16 @@ const TYPES = [
 ];
 const PAGE_SIZE = 25;
 
-function TransactionForm({ open, onClose, onSaved, initial, accounts, expenseTree, incomeTree }) {
+function TransactionForm({ open, onClose, onSaved, initial, accounts, expenseTree, incomeTree, cards = [], base = "IDR" }) {
   const toast = useToast();
-  const blank = { type: "expense", account_id: "", to_account_id: "", category_id: null, amount: "", trx_date: todayISO(), note: "" };
+  const blank = { type: "expense", account_id: "", to_account_id: "", category_id: null, amount: "", trx_date: todayISO(), note: "", rate: "", to_amount: "" };
   const [form, setForm] = useState(blank);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
   const [lastKey, setLastKey] = useState(null);
+  const [rateTouched, setRateTouched] = useState(false);
+  const [toTouched, setToTouched] = useState(false);
+  const [rateNote, setRateNote] = useState(null);
 
   // reset the form each time it opens
   const key = open ? (initial ? `e${initial.id}` : "new") : null;
@@ -26,11 +29,15 @@ function TransactionForm({ open, onClose, onSaved, initial, accounts, expenseTre
     setLastKey(key);
     if (open) {
       setError(null);
+      setRateTouched(!!initial?.rate);
+      setToTouched(!!initial?.to_amount);
+      setRateNote(null);
       setForm(
         initial
           ? {
               type: initial.type, account_id: initial.account_id, to_account_id: initial.to_account_id || "",
               category_id: initial.category_id, amount: initial.amount, trx_date: initial.trx_date, note: initial.note || "",
+              rate: initial.rate || "", to_amount: initial.to_amount || "",
             }
           : { ...blank, account_id: accounts[0]?.id ?? "" }
       );
@@ -40,11 +47,42 @@ function TransactionForm({ open, onClose, onSaved, initial, accounts, expenseTre
   const set = (patch) => setForm((f) => ({ ...f, ...patch }));
   const tree = form.type === "income" ? incomeTree : expenseTree;
 
-  const save = async () => {
+  const card = cards.find((c) => String(c.account_id) === String(form.account_id));
+
+  // foreign currency: pre-fill the exchange rate (or the amount that arrives in a cross-currency transfer)
+  const srcAcc = accounts.find((a) => String(a.id) === String(form.account_id));
+  const dstAcc = accounts.find((a) => String(a.id) === String(form.to_account_id));
+  const cur = srcAcc?.currency || base;
+  const toCur = dstAcc?.currency || base;
+  const foreign = form.type !== "transfer" && cur !== base;
+  const crossTransfer = form.type === "transfer" && !!dstAcc && cur !== toCur;
+  const rateOf = async (c) => (c === base ? 1 : Number((await api.get("/currencies/rate", { params: { currency: c, date: form.trx_date } })).data.rate));
+
+  useEffect(() => {
+    if (!open || !foreign || rateTouched) return undefined;
+    let live = true;
+    rateOf(cur).then((r) => { if (live) { setForm((f) => ({ ...f, rate: r })); setRateNote(null); } })
+      .catch(() => live && setRateNote(`No exchange rate for ${cur} yet. Add one on the Currencies page.`));
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, foreign, cur, form.trx_date, rateTouched]);
+
+  useEffect(() => {
+    if (!open || !crossTransfer || toTouched || !Number(form.amount)) return undefined;
+    let live = true;
+    Promise.all([rateOf(cur), rateOf(toCur)]).then(([a, b]) => { if (live) { setForm((f) => ({ ...f, to_amount: Math.round((Number(f.amount) * a / b) * 100) / 100 })); setRateNote(null); } })
+      .catch(() => live && setRateNote("Add the exchange rates on the Currencies page, or type the amount received yourself."));
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, crossTransfer, cur, toCur, form.amount, form.trx_date, toTouched]);
+
+  const save = async (confirmOver = false) => {
     setSaving(true);
     setError(null);
     try {
-      const body = { ...form, account_id: Number(form.account_id), amount: Number(form.amount) };
+      const body = { ...form, account_id: Number(form.account_id), amount: Number(form.amount), confirm_over_limit: confirmOver };
+      body.rate = foreign && form.rate ? Number(form.rate) : undefined;
+      body.to_amount = crossTransfer && form.to_amount ? Number(form.to_amount) : undefined;
       if (form.type === "transfer") {
         body.to_account_id = Number(form.to_account_id);
         body.category_id = null;
@@ -57,10 +95,17 @@ function TransactionForm({ open, onClose, onSaved, initial, accounts, expenseTre
       onSaved();
       onClose();
     } catch (e) {
+      if (e.response?.data?.code === "over_limit") {
+        setSaving(false);
+        if (window.confirm(`${errMsg(e)}\n\nSave it anyway?`)) return save(true);
+        setError(errMsg(e));
+        return undefined;
+      }
       setError(errMsg(e));
     } finally {
       setSaving(false);
     }
+    return undefined;
   };
 
   return (
@@ -71,7 +116,7 @@ function TransactionForm({ open, onClose, onSaved, initial, accounts, expenseTre
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>Cancel</Button>
-          <Button onClick={save} disabled={saving}>{saving ? "Saving…" : "Save"}</Button>
+          <Button onClick={() => save(false)} disabled={saving}>{saving ? "Saving…" : "Save"}</Button>
         </>
       }
     >
@@ -91,7 +136,7 @@ function TransactionForm({ open, onClose, onSaved, initial, accounts, expenseTre
         </div>
 
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Amount">
+          <Field label={`Amount${srcAcc ? ` (${cur})` : ""}`}>
             <input type="number" min="0" step="any" inputMode="decimal" className={inputCls} value={form.amount} onChange={(e) => set({ amount: e.target.value })} autoFocus />
           </Field>
           <Field label="Date">
@@ -99,11 +144,36 @@ function TransactionForm({ open, onClose, onSaved, initial, accounts, expenseTre
           </Field>
         </div>
 
+        {(foreign || crossTransfer) && (
+          <div className="rounded-lg bg-indigo-50 px-3 py-2 text-sm">
+            {foreign && (
+              <div className="grid grid-cols-2 items-end gap-3">
+                <Field label={`Exchange rate: 1 ${cur} = ? ${base}`}>
+                  <input type="number" min="0" step="any" className={inputCls} value={form.rate} onChange={(e) => { setRateTouched(true); set({ rate: e.target.value }); }} />
+                </Field>
+                <div className="pb-2 text-slate-600">≈ <strong className="tabular">{money(Number(form.amount || 0) * Number(form.rate || 0), base)}</strong></div>
+              </div>
+            )}
+            {crossTransfer && (
+              <Field label={`Amount received in ${toCur}`} hint={`${cur} → ${toCur}. Suggested from your saved rates; change it to what the bank really gave you.`}>
+                <input type="number" min="0" step="any" className={inputCls} value={form.to_amount} onChange={(e) => { setToTouched(true); set({ to_amount: e.target.value }); }} />
+              </Field>
+            )}
+            {rateNote && <div className="mt-1 text-xs font-medium text-red-600">{rateNote}</div>}
+          </div>
+        )}
+
         <Field label={form.type === "transfer" ? "From account" : "Account"}>
           <select className={inputCls} value={form.account_id} onChange={(e) => set({ account_id: e.target.value })}>
             <option value="">Choose an account</option>
-            {accounts.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+            {accounts.map((a) => <option key={a.id} value={a.id}>{accountLabel(a, base)}</option>)}
           </select>
+          {card && form.type !== "income" && (
+            <div className={`mt-1 text-xs ${Number(form.amount) > Number(card.available) ? "font-medium text-red-600" : "text-slate-500"}`}>
+              Card limit {idr(card.credit_limit)} · used {idr(card.used)} · available {idr(card.available)}
+              {Number(form.amount) > Number(card.available) ? " — this purchase is over the limit" : ""}
+            </div>
+          )}
         </Field>
 
         {form.type === "transfer" ? (
@@ -111,7 +181,7 @@ function TransactionForm({ open, onClose, onSaved, initial, accounts, expenseTre
             <select className={inputCls} value={form.to_account_id} onChange={(e) => set({ to_account_id: e.target.value })}>
               <option value="">Choose an account</option>
               {accounts.filter((a) => String(a.id) !== String(form.account_id)).map((a) => (
-                <option key={a.id} value={a.id}>{a.name}</option>
+                <option key={a.id} value={a.id}>{accountLabel(a, base)}</option>
               ))}
             </select>
           </Field>
@@ -133,19 +203,21 @@ export default function Transactions() {
   const toast = useToast();
   const now = new Date();
   const [first, last] = monthRange(now.getFullYear(), now.getMonth() + 1);
-  const [filters, setFilters] = useState({ start: first, end: last, type: "", account_id: "", category_id: "", q: "" });
+  const [filters, setFilters] = useState({ start: first, end: last, type: [], account_id: [], category_id: [], q: "" });
   const [page, setPage] = useState(1);
   const [editing, setEditing] = useState(null);
   const [formOpen, setFormOpen] = useState(false);
 
   const lookups = useFetch(async () => {
-    const [accounts, expense, income] = await Promise.all([
+    const [accounts, expense, income, cards] = await Promise.all([
       api.get("/accounts/"), api.get("/categories/", { params: { kind: "expense" } }), api.get("/categories/", { params: { kind: "income" } }),
+      api.get("/cards/"),
     ]);
-    return { accounts: accounts.data.items, expenseTree: expense.data, incomeTree: income.data };
+    return { accounts: accounts.data.items, expenseTree: expense.data, incomeTree: income.data, cards: cards.data.items };
   }, []);
 
   const params = { ...filters, page, page_size: PAGE_SIZE };
+  ["type", "account_id", "category_id"].forEach((k) => { params[k] = filters[k].join(","); }); // several values -> "a,b,c"
   Object.keys(params).forEach((k) => params[k] === "" && delete params[k]);
   const list = useFetch(() => api.get("/transactions/", { params }).then((r) => r.data), [JSON.stringify(params)]);
 
@@ -159,7 +231,7 @@ export default function Transactions() {
   };
 
   const remove = async (t) => {
-    if (!window.confirm(`Delete this ${t.type} of ${idr(t.amount)}?`)) return;
+    if (!window.confirm(`Delete this ${t.type} of ${money(t.amount, t.currency)}?`)) return;
     try {
       await api.delete(`/transactions/${t.id}`);
       toast("Transaction deleted");
@@ -168,6 +240,15 @@ export default function Transactions() {
       toast(errMsg(e), "error");
     }
   };
+
+  const typeOptions = [...TYPES, { value: "asset_buy", label: "Asset buy" }, { value: "asset_sell", label: "Asset sale" }];
+  const accountOptions = (lookups.data?.accounts || []).map((a) => ({ value: a.id, label: accountLabel(a) }));
+  const categoryOptions = [["Expense", lookups.data?.expenseTree || []], ["Income", lookups.data?.incomeTree || []]].flatMap(([kind, tree]) =>
+    tree.flatMap((main) => [
+      { value: main.id, label: `${main.name} (${kind.toLowerCase()})` },
+      ...main.children.map((sub) => ({ value: sub.id, label: `${main.name} › ${sub.name}`, indent: true })),
+    ])
+  );
 
   const data = list.data;
   const pages = data ? Math.max(1, Math.ceil(data.total / PAGE_SIZE)) : 1;
@@ -195,26 +276,13 @@ export default function Transactions() {
           <Field label="From"><input type="date" className={inputCls} value={filters.start} onChange={(e) => change({ start: e.target.value })} /></Field>
           <Field label="To"><input type="date" className={inputCls} value={filters.end} onChange={(e) => change({ end: e.target.value })} /></Field>
           <Field label="Type">
-            <select className={inputCls} value={filters.type} onChange={(e) => change({ type: e.target.value })}>
-              <option value="">All</option>
-              {TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
-              <option value="asset_buy">Asset buy</option>
-              <option value="asset_sell">Asset sale</option>
-            </select>
+            <MultiSelect options={typeOptions} value={filters.type} onChange={(v) => change({ type: v })} />
           </Field>
           <Field label="Account">
-            <select className={inputCls} value={filters.account_id} onChange={(e) => change({ account_id: e.target.value })}>
-              <option value="">All</option>
-              {(L?.accounts || []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
-            </select>
+            <MultiSelect options={accountOptions} value={filters.account_id} onChange={(v) => change({ account_id: v })} />
           </Field>
           <Field label="Category">
-            <CategorySelect
-              tree={[...(L?.expenseTree || []), ...(L?.incomeTree || [])]}
-              value={filters.category_id ? Number(filters.category_id) : null}
-              onChange={(id) => change({ category_id: id || "" })}
-              placeholder="All"
-            />
+            <MultiSelect options={categoryOptions} value={filters.category_id} onChange={(v) => change({ category_id: v })} />
           </Field>
           <Field label="Search note"><input className={inputCls} value={filters.q} onChange={(e) => change({ q: e.target.value })} placeholder="e.g. coffee" /></Field>
         </div>
@@ -240,6 +308,7 @@ export default function Transactions() {
                       <span className="truncate font-medium">{t.category_label || (t.type === "transfer" ? `${t.account_name} → ${t.to_account_name}` : "—")}</span>
                       {typeBadge[t.type] && <Badge tone={typeBadge[t.type][0]}>{typeBadge[t.type][1]}</Badge>}
                       {t.recurring_rule_id && <Badge tone="indigo">fixed</Badge>}
+                      {t.in_installment && <Badge tone="blue">installment</Badge>}
                     </div>
                     <div className="truncate text-xs text-slate-500">
                       {fmtDate(t.trx_date)} · {t.type === "transfer" ? "Transfer" : t.account_name}
@@ -247,7 +316,11 @@ export default function Transactions() {
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-3">
-                    <span className={`tabular text-sm font-semibold ${amountStyle[t.type]}`}>{sign[t.type]}{idr(t.amount)}</span>
+                    <span className={`tabular text-right text-sm font-semibold ${amountStyle[t.type]}`}>
+                      {sign[t.type]}{money(t.amount, t.currency)}
+                      {t.currency !== data.base_currency && t.type !== "transfer" && <div className="text-xs font-normal text-slate-400">≈ {idr(t.amount_base)}</div>}
+                      {t.to_amount && <div className="text-xs font-normal text-slate-400">→ {money(t.to_amount, t.to_currency)}</div>}
+                    </span>
                     {t.editable && (
                       <span className="flex gap-1">
                         <Button size="sm" variant="ghost" onClick={() => { setEditing(t); setFormOpen(true); }}>Edit</Button>
@@ -276,6 +349,8 @@ export default function Transactions() {
           accounts={L.accounts}
           expenseTree={L.expenseTree}
           incomeTree={L.incomeTree}
+          cards={L.cards}
+          base={data?.base_currency || "IDR"}
         />
       )}
     </>

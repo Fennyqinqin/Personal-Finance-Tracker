@@ -5,7 +5,7 @@ from .utils import ApiError
 
 
 def uid():
-    """Id of the current user. One user for now; replace with the JWT user when you add login."""
+    """Id of the current user (this app has one owner; the login protects access to it)."""
     return current_app.config["USER_ID"]
 
 

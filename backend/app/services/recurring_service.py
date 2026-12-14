@@ -3,7 +3,8 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from ..models import Account, Category, RecurringRule, Transaction, db
-from ..utils import ZERO, D, next_due
+from ..utils import ZERO, ApiError, D, next_due
+from . import fx_service
 
 
 def advance(rule):
@@ -18,6 +19,7 @@ def post_occurrence(rule, user_id, trx_date):
     trx = Transaction(
         user_id=user_id,
         account_id=rule.account_id,
+        to_account_id=rule.to_account_id if rule.kind == "transfer" else None,
         type=rule.kind,
         category_id=rule.category_id,
         amount=rule.amount,
@@ -25,6 +27,18 @@ def post_occurrence(rule, user_id, trx_date):
         note=f"[Fixed] {rule.name}",
         recurring_rule_id=rule.id,
     )
+    acc = db.session.get(Account, rule.account_id)
+    cur = (acc.currency_code or "IDR").upper() if acc is not None else "IDR"
+    try:
+        if rule.kind == "transfer":
+            dst = db.session.get(Account, rule.to_account_id)
+            dcur = (dst.currency_code or "IDR").upper() if dst is not None else cur
+            if dcur != cur:  # money changes currency: the amount that arrives comes from your saved rates
+                trx.to_amount = fx_service.convert(user_id, rule.amount, cur, dcur, trx_date)
+        elif cur != fx_service.base_currency(user_id):
+            trx.amount_base = fx_service.to_base(user_id, rule.amount, cur, trx_date)
+    except ApiError:
+        pass  # no rate yet: counted 1:1 until you add one on the Currencies page
     db.session.add(trx)
     return trx
 
@@ -74,6 +88,8 @@ def rule_dict(rule, cats, accs, today=None):
         "category_name": cats.get(rule.category_id),
         "account_id": rule.account_id,
         "account_name": accs.get(rule.account_id),
+        "to_account_id": rule.to_account_id,
+        "to_account_name": accs.get(rule.to_account_id) if rule.to_account_id else None,
         "amount": rule.amount,
         "frequency": rule.frequency,
         "day_of_month": rule.day_of_month,
@@ -88,9 +104,9 @@ def rule_dict(rule, cats, accs, today=None):
     }
 
 
-def upcoming(user_id, days=30, kind="expense"):
+def upcoming(user_id, days=30, kind="expense", today=None):
     """Active rules due within `days` (overdue ones included), soonest first."""
-    today = date.today()
+    today = today or date.today()
     cats, accs = name_maps(user_id)
     rules = (
         RecurringRule.query.filter_by(user_id=user_id, is_active=True, kind=kind)

@@ -13,7 +13,7 @@ def _sorted(trades):
 
 def compute_position(trades, as_of=None):
     """Quantity, cost basis, average cost, realized P/L and dividends from a list of Trade."""
-    qty = cost = realized = dividends = invested = ZERO
+    qty = cost = realized = dividends = invested = proceeds = ZERO
     for t in _sorted(trades):
         if as_of and t.trx_date > as_of:
             continue
@@ -27,6 +27,7 @@ def compute_position(trades, as_of=None):
             avg = cost / qty if qty > 0 else ZERO
             used = avg * q
             realized += q * price - fee - used
+            proceeds += q * price - fee
             cost -= used
             qty -= q
             if qty <= 0:
@@ -39,7 +40,8 @@ def compute_position(trades, as_of=None):
         "avg_cost": cost / qty if qty > 0 else None,
         "realized_pl": realized,
         "dividends": dividends,
-        "invested": invested,
+        "invested": invested,  # total deposit: everything you paid in (buys + fees)
+        "proceeds": proceeds,  # money received from sales (after fees)
     }
 
 
@@ -67,7 +69,14 @@ def valued_position(trades, valuations, as_of=None):
     value = qty * price if (price is not None and qty > 0) else ZERO
     unrealized = value - pos["cost_basis"] if qty > 0 else ZERO
     pct = unrealized / pos["cost_basis"] * Decimal(100) if pos["cost_basis"] > 0 else None
-    pos.update(last_price=price, market_value=value, unrealized_pl=unrealized, unrealized_pct=pct)
+    capital_gain = pos["realized_pl"] + unrealized  # profit from price changes (sold + still held)
+    total_return = capital_gain + pos["dividends"]  # plus dividends
+    invested = pos["invested"]
+    pos.update(
+        last_price=price, market_value=value, unrealized_pl=unrealized, unrealized_pct=pct,
+        capital_gain=capital_gain, total_return=total_return,
+        return_pct=(total_return / invested * Decimal(100)) if invested > 0 else None,
+    )
     return pos
 
 

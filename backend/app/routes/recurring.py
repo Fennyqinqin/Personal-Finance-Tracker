@@ -19,8 +19,8 @@ def _normalize(data, current=None):
     if not name:
         raise ApiError("name is required")
     kind = pick("kind")
-    if kind not in ("income", "expense"):
-        raise ApiError("kind must be income or expense")
+    if kind not in ("income", "expense", "transfer"):
+        raise ApiError("kind must be income, expense or transfer")
     frequency = pick("frequency")
     if frequency not in ("monthly", "yearly"):
         raise ApiError("frequency must be monthly or yearly")
@@ -40,16 +40,23 @@ def _normalize(data, current=None):
             raise ApiError("month_of_year must be between 1 and 12")
 
     account = get_owned(Account, pick("account_id"), "Account")
-    cat = get_owned(Category, pick("category_id"), "Category")
-    if cat.kind != kind:
-        raise ApiError(f"'{cat.name}' is not an {kind} category")
+    cat = to_account = None
+    if kind == "transfer":
+        to_account = get_owned(Account, pick("to_account_id"), "Destination account")
+        if to_account.id == account.id:
+            raise ApiError("Choose two different accounts")
+    else:
+        cat = get_owned(Category, pick("category_id"), "Category")
+        if cat.kind != kind:
+            raise ApiError(f"'{cat.name}' is not an {kind} category")
 
     start = parse_date(pick("start_date") or date.today(), "start_date")
     end = parse_date(pick("end_date"), "end_date") if pick("end_date") else None
 
     values = {
         "name": name, "kind": kind, "frequency": frequency, "day_of_month": day,
-        "month_of_year": month_of_year, "account_id": account.id, "category_id": cat.id,
+        "month_of_year": month_of_year, "account_id": account.id, "category_id": cat.id if cat else None,
+        "to_account_id": to_account.id if to_account else None,
         "amount": money(pick("amount")), "start_date": start, "end_date": end,
         "auto_post": bool(pick("auto_post", False)),
     }

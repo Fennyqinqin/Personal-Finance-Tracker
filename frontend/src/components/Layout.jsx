@@ -1,17 +1,24 @@
 import { useEffect, useState } from "react";
-import { NavLink, Outlet, useLocation } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 import { api } from "../lib/api";
+import { signOut } from "../lib/auth";
 import { useToast } from "./ui.jsx";
 
 const NAV = [
   { to: "/", label: "Dashboard", icon: "▦" },
   { to: "/transactions", label: "Transactions", icon: "⇄" },
   { to: "/budget", label: "Budget", icon: "◔" },
-  { to: "/fixed", label: "Fixed expenses", icon: "↻" },
+  { to: "/yearly", label: "Yearly summary", icon: "▤" },
+  { to: "/fixed", label: "Recurring", icon: "↻" },
   { to: "/assets", label: "Assets", icon: "◆" },
   { to: "/accounts", label: "Accounts", icon: "▭" },
+  { to: "/cards", label: "Credit cards", icon: "▤" },
+  { to: "/debts", label: "Debts", icon: "⚖" },
+  { to: "/goals", label: "Savings goals", icon: "★" },
+  { to: "/currencies", label: "Currencies", icon: "¤" },
   { to: "/categories", label: "Categories", icon: "☰" },
   { to: "/import-export", label: "Import / Export", icon: "⇅" },
+  { to: "/account", label: "Account", icon: "☺" },
 ];
 
 function NavItems({ onNavigate }) {
@@ -37,7 +44,7 @@ function NavItems({ onNavigate }) {
   );
 }
 
-export default function Layout() {
+export default function Layout({ user }) {
   const [ready, setReady] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const toast = useToast();
@@ -61,6 +68,9 @@ export default function Layout() {
       <aside className="hidden w-60 shrink-0 border-r border-slate-200 bg-white p-4 md:block">
         <div className="mb-6 px-3 text-lg font-bold text-indigo-600">Finance Tracker</div>
         <NavItems />
+        <button type="button" onClick={signOut} className="mt-4 w-full rounded-lg px-3 py-2 text-left text-sm font-medium text-slate-500 hover:bg-slate-100">
+          ⎋ Sign out
+        </button>
       </aside>
 
       {/* mobile top bar */}
@@ -79,12 +89,18 @@ export default function Layout() {
         {menuOpen && (
           <div className="border-t border-slate-100 p-3">
             <NavItems onNavigate={() => setMenuOpen(false)} />
+            <button type="button" onClick={signOut} className="mt-2 w-full rounded-lg px-3 py-2 text-left text-sm font-medium text-slate-500 hover:bg-slate-100">⎋ Sign out</button>
           </div>
         )}
       </header>
 
       <main className="min-w-0 flex-1 p-4 sm:p-6">
-        <div className="mx-auto max-w-6xl">{ready ? <Outlet /> : <div className="py-20 text-center text-slate-400">Loading…</div>}</div>
+        <div className="mx-auto max-w-6xl">
+          {user?.default_password && (
+            <div className="mb-4 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800">
+              You are still using the default password. <Link to="/account" className="font-semibold underline">Change it now</Link>.
+            </div>
+          )}{ready ? <Outlet /> : <div className="py-20 text-center text-slate-400">Loading…</div>}</div>
       </main>
     </div>
   );

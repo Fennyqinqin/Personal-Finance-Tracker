@@ -5,6 +5,7 @@ from werkzeug.security import generate_password_hash
 
 from .models import Account, BudgetTemplate, Category, AssetType, User, db
 
+DEFAULT_PASSWORD = "change-me"  # only until you change it on the Account page
 ASSET_TYPES = ["Gold", "Stock", "Mutual Fund", "Bond", "Crypto", "Deposit", "Property", "Vehicle", "Other"]
 
 COLORS = ["#6366f1", "#f97316", "#0ea5e9", "#ef4444", "#a855f7", "#14b8a6", "#eab308", "#ec4899", "#22c55e", "#64748b"]
@@ -32,7 +33,7 @@ def run(app):
         user = User(
             name="Me",
             email="me@local",
-            password_hash=generate_password_hash("change-me"),  # no login yet; used when you add auth
+            password_hash=generate_password_hash(app.config.get("INITIAL_PASSWORD") or DEFAULT_PASSWORD),
         )
         db.session.add(user)
         db.session.commit()

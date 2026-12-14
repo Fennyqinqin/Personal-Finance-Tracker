@@ -3,6 +3,8 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
+import os
+
 from flask import Flask, jsonify, send_from_directory
 from flask.json.provider import DefaultJSONProvider
 from flask_cors import CORS
@@ -37,10 +39,15 @@ def create_app(overrides=None):
     CORS(app, resources={r"/api/*": {"origins": "*"}})
     db.init_app(app)
 
-    from .routes import accounts, assets, budgets, categories, excel_io, recurring, reports, transactions
+    from .routes import accounts, assets, auth, budgets, cards, categories, currencies, excel_io, goals, loans, recurring, reports, transactions
 
     for module, prefix in (
+        (auth, "/api/auth"),
         (accounts, "/api/accounts"),
+        (cards, "/api/cards"),
+        (currencies, "/api/currencies"),
+        (goals, "/api/goals"),
+        (loans, "/api/loans"),
         (categories, "/api/categories"),
         (transactions, "/api/transactions"),
         (recurring, "/api/recurring"),
@@ -51,9 +58,14 @@ def create_app(overrides=None):
     ):
         app.register_blueprint(module.bp, url_prefix=prefix)
 
+    app.before_request(auth.check_request)
+
     @app.errorhandler(ApiError)
     def handle_api_error(err):
-        return jsonify({"error": err.message}), err.status
+        body = {"error": err.message}
+        if err.code:
+            body["code"] = err.code
+        return jsonify(body), err.status
 
     @app.errorhandler(ValueError)
     def handle_value_error(_err):  # e.g. ?account_id=abc
@@ -75,6 +87,8 @@ def create_app(overrides=None):
     with app.app_context():
         try:
             db.create_all()  # creates missing tables only; existing tables are left alone
+            if os.environ.get("AUTO_MIGRATE", "1") != "0":  # set AUTO_MIGRATE=0 in .env if you change tables by SQL scripts only
+                _add_missing_columns()
             seed.run(app)
         except Exception as exc:
             print("\nCould not prepare the database:", exc.__class__.__name__)
@@ -84,6 +98,22 @@ def create_app(overrides=None):
 
     _serve_frontend(app)
     return app
+
+
+def _add_missing_columns():
+    """create_all never changes existing tables, so add the columns that newer versions need."""
+    from sqlalchemy import inspect, text
+
+    wanted = [("transactions", "to_amount", "DECIMAL(18,2) NULL"), ("transactions", "amount_base", "DECIMAL(18,2) NULL"),
+              ("recurring_rules", "to_account_id", "INT NULL"),
+              ("loans", "debt_type", "VARCHAR(10) NOT NULL DEFAULT 'cash'"), ("loans", "asset_id", "INT NULL")]
+    inspector = inspect(db.engine)
+    sqlite = db.engine.dialect.name == "sqlite"
+    for table, column, ddl in wanted:
+        if column not in {c["name"] for c in inspector.get_columns(table)}:
+            keyword = "ADD COLUMN" if sqlite else "ADD"
+            db.session.execute(text(f"ALTER TABLE {table} {keyword} {column} {ddl}"))
+            db.session.commit()
 
 
 def _serve_frontend(app):

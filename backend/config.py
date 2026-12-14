@@ -58,7 +58,26 @@ def describe_db():
     return "SQLite file (backend/instance/finance.db)"
 
 
+def _secret_key():
+    """Signs login tokens. Set SECRET_KEY in .env, or one is created once in backend/instance/secret.key."""
+    value = os.getenv("SECRET_KEY", "").strip()
+    if value:
+        return value
+    import secrets
+
+    instance_dir = BASE_DIR / "instance"
+    instance_dir.mkdir(exist_ok=True)
+    path = instance_dir / "secret.key"
+    if not path.exists():
+        path.write_text(secrets.token_hex(32))
+    return path.read_text().strip()
+
+
 class Config:
+    SECRET_KEY = _secret_key()
+    AUTH_REQUIRED = os.getenv("AUTH_REQUIRED", "1") != "0"  # 0 = no login (only for a PC nobody else can reach)
+    TOKEN_DAYS = int(os.getenv("TOKEN_DAYS", "30") or 30)  # how long one sign-in lasts
+    INITIAL_PASSWORD = os.getenv("INITIAL_PASSWORD", "").strip()  # password of the very first start
     SQLALCHEMY_DATABASE_URI = build_db_url()
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     SQLALCHEMY_ENGINE_OPTIONS = {"pool_pre_ping": True}

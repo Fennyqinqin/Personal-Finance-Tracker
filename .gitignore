@@ -1,17 +1,24 @@
+# Secrets: your server address and password live here. NEVER commit it.
+.env
+*.env
+!.env.example
+
 # Python
 venv/
+.venv/
 __pycache__/
 *.pyc
-*.db
 instance/
+*.db
+*.sqlite3
 
 # Node
 node_modules/
 dist/
+frontend/.env.local
 
-# Secrets
-.env
-
-# OS / editor
-.DS_Store
+# Editors / OS
 .vscode/
+.idea/
+.DS_Store
+Thumbs.db

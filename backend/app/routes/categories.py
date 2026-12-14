@@ -12,7 +12,7 @@ GROUP_TAGS = (None, "need", "want", "saving")
 def to_dict(c):
     return {
         "id": c.id, "kind": c.kind, "parent_id": c.parent_id, "name": c.name,
-        "group_tag": c.group_tag, "color": c.color,
+        "group_tag": c.group_tag, "color": c.color, "is_active": c.is_active,
     }
 
 
@@ -54,7 +54,9 @@ def _duplicate(kind, parent_id, name, exclude_id=None):
 
 @bp.get("/")
 def list_categories():
-    q = Category.query.filter_by(user_id=uid(), is_active=True)
+    q = Category.query.filter_by(user_id=uid())
+    if request.args.get("include_inactive") != "1":
+        q = q.filter_by(is_active=True)
     kind = request.args.get("kind")
     if kind in KINDS:
         q = q.filter_by(kind=kind)
@@ -118,6 +120,20 @@ def update_category(cat_id):
         cat.parent_id = new_parent
     db.session.commit()
     return jsonify(to_dict(cat))
+
+
+@bp.post("/<int:cat_id>/restore")
+def restore_category(cat_id):
+    """Unhide a category. A main category brings back its subcategories; a subcategory brings back its main one."""
+    cat = get_owned(Category, cat_id, "Category")
+    ids = [cat.id]
+    if cat.parent_id is None:
+        ids += [c.id for c in Category.query.filter_by(user_id=uid(), parent_id=cat.id).all()]
+    else:
+        ids.append(cat.parent_id)
+    Category.query.filter(Category.id.in_(ids)).update({"is_active": True}, synchronize_session=False)
+    db.session.commit()
+    return jsonify({"id": cat.id, "is_active": True})
 
 
 @bp.delete("/<int:cat_id>")

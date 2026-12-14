@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Badge, Button, Card, EmptyState, ErrorBox, Field, Modal, PageHeader, Spinner, inputCls, useToast } from "../components/ui.jsx";
+import { Badge, Button, Card, EmptyState, ErrorBox, Field, Modal, PageHeader, ShowHidden, Spinner, inputCls, useToast } from "../components/ui.jsx";
 import { api, errMsg } from "../lib/api";
 import { PALETTE } from "../lib/format";
 import { useFetch } from "../lib/hooks";
@@ -16,9 +16,10 @@ export default function Categories() {
   const toast = useToast();
   const [kind, setKind] = useState("expense");
   const { data, loading, error, reload } = useFetch(
-    () => api.get("/categories/", { params: { kind } }).then((r) => r.data),
+    () => api.get("/categories/", { params: { kind, include_inactive: 1 } }).then((r) => r.data),
     [kind]
   );
+  const [showHidden, setShowHidden] = useState(false);
   const [dialog, setDialog] = useState(null); // {mode: "new"|"edit", parent?, item?}
   const [form, setForm] = useState({ name: "", group_tag: "", color: PALETTE[0] });
   const [formError, setFormError] = useState(null);
@@ -48,12 +49,28 @@ export default function Categories() {
     }
   };
 
+  const unhide = async (c) => {
+    try {
+      await api.post(`/categories/${c.id}/restore`);
+      toast("Category is visible again");
+      reload();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
+
+  const all = data || [];
+  const hiddenCount = all.reduce((n, c) => n + (c.is_active ? 0 : 1) + c.children.filter((s) => !s.is_active).length, 0);
+  const tree = all
+    .filter((c) => c.is_active || showHidden)
+    .map((c) => ({ ...c, children: c.children.filter((s) => s.is_active || showHidden) }));
+
   const remove = async (c) => {
     const extra = c.children?.length ? ` and its ${c.children.length} subcategories` : "";
-    if (!window.confirm(`Delete "${c.name}"${extra}? Existing transactions keep their category.`)) return;
+    if (!window.confirm(`Hide "${c.name}"${extra}? Existing transactions keep their category. You can unhide it later.`)) return;
     try {
       await api.delete(`/categories/${c.id}`);
-      toast("Category deleted");
+      toast("Category hidden");
       reload();
     } catch (e) {
       toast(errMsg(e), "error");
@@ -67,7 +84,7 @@ export default function Categories() {
       <PageHeader
         title="Categories"
         subtitle="Main categories with subcategories, for expenses and for income"
-        actions={<Button onClick={() => open({ mode: "new" })}>+ Add category</Button>}
+        actions={<><ShowHidden checked={showHidden} onChange={setShowHidden} count={hiddenCount} /><Button onClick={() => open({ mode: "new" })}>+ Add category</Button></>}
       />
 
       <div className="mb-4 inline-flex rounded-lg bg-slate-200 p-1">
@@ -84,32 +101,40 @@ export default function Categories() {
       </div>
 
       <ErrorBox message={error} />
-      {loading && !data ? <Spinner /> : data && data.length === 0 ? (
+      {loading && !data ? <Spinner /> : data && tree.length === 0 ? (
         <Card><EmptyState>No {kind} categories yet.</EmptyState></Card>
       ) : (
         <div className="grid gap-3 md:grid-cols-2">
-          {(data || []).map((c) => (
-            <Card key={c.id}>
+          {tree.map((c) => (
+            <Card key={c.id} className={c.is_active ? "" : "opacity-60"}>
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="h-3 w-3 rounded-full" style={{ background: c.color || "#94a3b8" }} />
-                  <span className="font-semibold">{c.name}</span>
+                  <span className="font-semibold">{c.name}</span>{!c.is_active && <span className="text-xs text-slate-400">(hidden)</span>}
                   {c.group_tag && <Badge tone={GROUP_TONE[c.group_tag]}>{c.group_tag}</Badge>}
                 </div>
                 <div className="flex shrink-0 gap-1">
-                  <Button size="sm" variant="ghost" onClick={() => open({ mode: "new", parent: c })}>+ Sub</Button>
-                  <Button size="sm" variant="ghost" onClick={() => open({ mode: "edit", item: c })}>Edit</Button>
-                  <Button size="sm" variant="ghost" className="text-red-600" onClick={() => remove(c)}>Delete</Button>
+                  {c.is_active ? (
+                    <>
+                      <Button size="sm" variant="ghost" onClick={() => open({ mode: "new", parent: c })}>+ Sub</Button>
+                      <Button size="sm" variant="ghost" onClick={() => open({ mode: "edit", item: c })}>Edit</Button>
+                      <Button size="sm" variant="ghost" className="text-red-600" onClick={() => remove(c)}>Hide</Button>
+                    </>
+                  ) : <Button size="sm" variant="secondary" onClick={() => unhide(c)}>Unhide</Button>}
                 </div>
               </div>
               {c.children.length > 0 && (
                 <ul className="mt-3 space-y-1 border-t border-slate-100 pt-2">
                   {c.children.map((s) => (
                     <li key={s.id} className="flex items-center justify-between rounded px-2 py-1 text-sm hover:bg-slate-50">
-                      <span>{s.name}</span>
+                      <span className={s.is_active ? "" : "text-slate-400"}>{s.name}{!s.is_active && " (hidden)"}</span>
                       <span className="flex gap-1">
-                        <Button size="sm" variant="ghost" onClick={() => open({ mode: "edit", item: s })}>Edit</Button>
-                        <Button size="sm" variant="ghost" className="text-red-600" onClick={() => remove(s)}>Delete</Button>
+                        {s.is_active ? (
+                          <>
+                            <Button size="sm" variant="ghost" onClick={() => open({ mode: "edit", item: s })}>Edit</Button>
+                            <Button size="sm" variant="ghost" className="text-red-600" onClick={() => remove(s)}>Hide</Button>
+                          </>
+                        ) : <Button size="sm" variant="secondary" onClick={() => unhide(s)}>Unhide</Button>}
                       </span>
                     </li>
                   ))}

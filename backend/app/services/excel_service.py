@@ -14,7 +14,7 @@ import pandas as pd
 
 from ..models import Account, AssetTransaction, Category, Transaction, db
 from ..utils import CENT, ApiError, D, parse_amount_text, parse_date
-from . import asset_service
+from . import asset_service, fx_service
 from .balance_service import account_balances
 
 COLUMNS = ["date", "type", "category", "subcategory", "account", "to_account", "amount", "note"]
@@ -109,7 +109,8 @@ def import_transactions(user_id, file_storage, dry_run=True, create_missing=True
         if acc is None:
             if not create_missing:
                 raise ApiError(f"Account '{name}' does not exist")
-            acc = Account(user_id=user_id, name=str(name).strip()[:100], type="bank", opening_balance=0)
+            acc = Account(user_id=user_id, name=str(name).strip()[:100], type="bank", opening_balance=0,
+                          currency_code=fx_service.base_currency(user_id))
             db.session.add(acc)
             db.session.flush()
             accounts[key] = acc
@@ -203,10 +204,15 @@ def import_transactions(user_id, file_storage, dry_run=True, create_missing=True
             to_account = get_account(to_name) if to_name else None
             category = get_category(ttype, cat_main, cat_sub) if ttype != "transfer" else None
 
+            vals = fx_service.fill_amounts(user_id, {
+                "type": ttype, "account_id": account.id, "to_account_id": to_account.id if to_account else None,
+                "amount": amount, "trx_date": trx_date,
+            })  # foreign accounts: converts with the rate of that day (add rates on the Currencies page first)
             db.session.add(Transaction(
                 user_id=user_id, account_id=account.id, to_account_id=to_account.id if to_account else None,
                 type=ttype, category_id=category.id if category else None, amount=amount,
                 trx_date=trx_date, note=note, import_hash=digest,
+                to_amount=vals["to_amount"], amount_base=vals["amount_base"],
             ))
             existing_hashes.add(digest)
             imported += 1
@@ -280,7 +286,7 @@ def export_workbook(user_id):
 
     balances = account_balances(user_id)
     acc_rows = [{
-        "name": a.name, "type": a.type, "opening_balance": float(a.opening_balance),
+        "name": a.name, "type": a.type, "currency": a.currency_code, "opening_balance": float(a.opening_balance),
         "balance": float(balances.get(a.id, 0)), "active": a.is_active,
     } for a in accs.values()]
 
@@ -303,7 +309,7 @@ def export_workbook(user_id):
 
     sheets = [
         ("Transactions", pd.DataFrame(trx_rows, columns=COLUMNS)),
-        ("Accounts", pd.DataFrame(acc_rows, columns=["name", "type", "opening_balance", "balance", "active"])),
+        ("Accounts", pd.DataFrame(acc_rows, columns=["name", "type", "currency", "opening_balance", "balance", "active"])),
         ("Categories", pd.DataFrame(cat_rows, columns=["kind", "category", "subcategory", "group"])),
         ("Asset trades", pd.DataFrame(
             atx_rows, columns=["date", "asset", "type", "quantity", "price_per_unit", "fee", "account", "note"])),

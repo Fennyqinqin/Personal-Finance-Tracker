@@ -1,8 +1,10 @@
 """Database side of the assets: load trades/prices and turn them into positions."""
 from collections import defaultdict
+from decimal import Decimal
 
 from ..models import Asset, AssetTransaction, AssetType, AssetValuation
-from ..utils import ZERO
+from ..utils import ZERO, ApiError
+from . import fx_service
 from .asset_math import Trade, valued_position
 
 
@@ -24,9 +26,24 @@ def positions(user_id, as_of=None, data=None):
     """One dict per asset: identity + quantity, cost, price, market value, P/L."""
     assets, trades, valuations, types = data or load_asset_data(user_id)
     rows = []
+    rates = {}
     for a in assets:
         pos = valued_position(trades[a.id], valuations[a.id], as_of)
+        cur = (a.currency_code or "IDR").upper()
+        if cur not in rates:
+            try:
+                rates[cur] = fx_service.rate_on(user_id, cur, as_of)
+            except ApiError:
+                rates[cur] = Decimal(1)  # no rate yet: shown 1:1 until you add one on the Currencies page
+        rate = rates[cur]
+        in_base = {
+            f"{k}_base": (pos[k] * rate) if pos.get(k) is not None else ZERO
+            for k in ("market_value", "cost_basis", "unrealized_pl", "realized_pl", "dividends", "invested", "capital_gain", "total_return")
+        }
         rows.append({
+            "currency": cur,
+            "rate_to_base": rate,
+            **in_base,
             "id": a.id,
             "name": a.name,
             "symbol": a.symbol,
@@ -41,11 +58,18 @@ def positions(user_id, as_of=None, data=None):
 
 
 def totals(rows):
+    """Totals in the base currency (foreign assets are converted with the latest rate)."""
     held = [r for r in rows if r["quantity"] > 0]
+    deposit = sum((r["invested_base"] for r in rows), ZERO)
+    total_return = sum((r["total_return_base"] for r in rows), ZERO)
     return {
-        "market_value": sum((r["market_value"] for r in held), ZERO),
-        "cost_basis": sum((r["cost_basis"] for r in held), ZERO),
-        "unrealized_pl": sum((r["unrealized_pl"] for r in held), ZERO),
-        "realized_pl": sum((r["realized_pl"] for r in rows), ZERO),
-        "dividends": sum((r["dividends"] for r in rows), ZERO),
+        "deposit": deposit,
+        "capital_gain": sum((r["capital_gain_base"] for r in rows), ZERO),
+        "total_return": total_return,
+        "return_pct": (total_return / deposit * 100) if deposit > 0 else None,
+        "market_value": sum((r["market_value_base"] for r in held), ZERO),
+        "cost_basis": sum((r["cost_basis_base"] for r in held), ZERO),
+        "unrealized_pl": sum((r["unrealized_pl_base"] for r in held), ZERO),
+        "realized_pl": sum((r["realized_pl_base"] for r in rows), ZERO),
+        "dividends": sum((r["dividends_base"] for r in rows), ZERO),
     }
